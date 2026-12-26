@@ -682,9 +682,13 @@ pub(crate) struct SaveArea {
     pub gSel: u8,
 }
 
+/// A buffer that is zeroed when it is first used. Zeroing all of it up front is slow when only a
+/// small part of the block is used.
 pub(crate) struct DSlice<T> {
     ptr: *mut T,
+    /// Number of initialized elements
     len: usize,
+    capacity: usize,
 }
 
 impl<T> DSlice<T> {
@@ -692,19 +696,39 @@ impl<T> DSlice<T> {
         Self {
             ptr: dangling(),
             len: 0,
+            capacity: 0,
         }
     }
 
-    pub(crate) fn alloc(allocator: &Allocator, len: usize) -> Option<Self> {
-        let ptr = allocator.allocate_zeroed::<T>(len)?;
-        Some(Self { ptr, len })
+    pub(crate) fn alloc(allocator: &Allocator, capacity: usize) -> Option<Self> {
+        let ptr = allocator.allocate_uninit::<T>(capacity)?;
+        Some(Self {
+            ptr,
+            len: 0,
+            capacity,
+        })
     }
 
     pub(crate) unsafe fn dealloc(&mut self, allocator: &Allocator) {
         let this = mem::replace(self, Self::new());
-        if this.len != 0 {
-            unsafe { allocator.deallocate(this.ptr, this.len) }
+        if this.capacity != 0 {
+            unsafe { allocator.deallocate(this.ptr, this.capacity) }
         }
+    }
+
+    /// Grow the initialized part to at least `min_len` elements, or to the full capacity if that
+    /// is smaller.
+    #[cold]
+    pub(crate) fn grow(&mut self, min_len: usize) -> &mut [T] {
+        let new_len = Ord::max(min_len, 2 * self.len).clamp(1024, self.capacity);
+
+        if new_len > self.len {
+            // SAFETY: the range is in bounds of the allocation, and zero is a valid integer.
+            unsafe { ptr::write_bytes(self.ptr.add(self.len), 0, new_len - self.len) };
+            self.len = new_len;
+        }
+
+        self.as_mut_slice()
     }
 
     pub(crate) fn as_slice(&self) -> &[T] {
@@ -1437,13 +1461,12 @@ fn un_rle_obuf_to_output_fast(strm: &mut BzStream<DState>, s: &mut DState) -> bo
         let mut c_tPos: u32 = s.tPos;
         let mut cs_next_out: *mut c_char = strm.next_out;
         let mut cs_avail_out: c_uint = strm.avail_out;
-        let ro_blockSize100k: u8 = s.blockSize100k;
         /* end restore */
 
         let avail_out_INIT: u32 = cs_avail_out;
         let s_save_nblockPP: i32 = s.save.nblock as i32 + 1;
 
-        let tt = &s.tt.as_slice()[..100000usize.wrapping_mul(usize::from(ro_blockSize100k))];
+        let tt = s.tt.as_slice();
 
         macro_rules! BZ_GET_FAST_C {
             ($c_tPos:expr) => {

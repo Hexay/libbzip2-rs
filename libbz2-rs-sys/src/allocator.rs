@@ -190,6 +190,33 @@ impl Allocator {
         }
     }
 
+    /// Allocates `count` contiguous values of type `T`, without initializing them.
+    pub(crate) fn allocate_uninit<T>(&self, count: usize) -> Option<*mut T> {
+        const {
+            assert!(size_of::<T>() != 0);
+        }
+        assert_ne!(count, 0);
+
+        let ptr = match self {
+            #[cfg(feature = "rust-allocator")]
+            Allocator::Rust => {
+                let layout = core::alloc::Layout::array::<T>(count).unwrap();
+                unsafe { alloc::alloc::alloc(layout) }.cast::<T>()
+            }
+            #[cfg(feature = "c-allocator")]
+            Allocator::C => {
+                unsafe { libc::malloc(count.checked_mul(core::mem::size_of::<T>())?) }.cast::<T>()
+            }
+            Allocator::Custom {
+                allocate, opaque, ..
+            } => unsafe {
+                (allocate)(*opaque, count as i32, core::mem::size_of::<T>() as i32).cast::<T>()
+            },
+        };
+
+        (!ptr.is_null()).then_some(ptr)
+    }
+
     pub(crate) unsafe fn deallocate<T>(&self, ptr: *mut T, count: usize) {
         if ptr.is_null() || count == 0 {
             return;

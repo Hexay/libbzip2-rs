@@ -606,9 +606,8 @@ pub(crate) fn decompress(
         }
 
         // mutable because they need to be reborrowed
-        let tt = s.tt.as_mut_slice();
-        let ll16 = s.ll16.as_mut_slice();
-        let ll4 = s.ll4.as_mut_slice();
+        let mut tt = s.tt.as_mut_slice();
+        let mut ll16 = s.ll16.as_mut_slice();
 
         'state_machine: loop {
             match current_block {
@@ -797,16 +796,23 @@ pub(crate) fn decompress(
                     } else {
                         let uc = s.seqToUnseq[usize::from(s.mtfa[usize::from(s.mtfbase[0])])];
                         s.unzftab[usize::from(uc)] += es;
+                        let end = (nblock + es) as usize;
                         match s.smallDecompress {
                             DecompressMode::Small => {
-                                match ll16.get_mut(nblock as usize..(nblock + es) as usize) {
+                                if end > ll16.len() {
+                                    ll16 = s.ll16.grow(end);
+                                }
+                                match ll16.get_mut(nblock as usize..end) {
                                     Some(slice) => slice.fill(u16::from(uc)),
                                     None => error!(BZ_DATA_ERROR),
                                 };
                                 nblock += es;
                             }
                             DecompressMode::Fast => {
-                                match tt.get_mut(nblock as usize..(nblock + es) as usize) {
+                                if end > tt.len() {
+                                    tt = s.tt.grow(end);
+                                }
+                                match tt.get_mut(nblock as usize..end) {
                                     Some(slice) => slice.fill(u32::from(uc)),
                                     None => error!(BZ_DATA_ERROR),
                                 };
@@ -836,8 +842,18 @@ pub(crate) fn decompress(
                     let index = s.seqToUnseq[uc];
                     s.unzftab[usize::from(index)] += 1;
                     match s.smallDecompress {
-                        DecompressMode::Small => ll16[nblock as usize] = u16::from(index),
-                        DecompressMode::Fast => tt[nblock as usize] = u32::from(index),
+                        DecompressMode::Small => {
+                            if nblock as usize >= ll16.len() {
+                                ll16 = s.ll16.grow(nblock as usize + 1);
+                            }
+                            ll16[nblock as usize] = u16::from(index)
+                        }
+                        DecompressMode::Fast => {
+                            if nblock as usize >= tt.len() {
+                                tt = s.tt.grow(nblock as usize + 1);
+                            }
+                            tt[nblock as usize] = u32::from(index)
+                        }
                     }
                     nblock += 1;
                     update_group_pos!(s);
@@ -878,6 +894,8 @@ pub(crate) fn decompress(
                                 DecompressMode::Small => {
                                     // Make a copy of cftab, used in generation of T
                                     s.cftabCopy = s.cftab;
+
+                                    let ll4 = s.ll4.grow((nblock as usize).div_ceil(2));
 
                                     // compute the T vector
                                     for i in 0..nblock as usize {
